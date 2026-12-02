@@ -1,0 +1,58 @@
+{
+  "name": "muse-assistant",
+  "version": "0.1.0",
+  "description": "Browser-free CLI and MCP server for Meta Muse (muse.ai): Noise-XX WebSocket gateway, multi-thread chat, feed, goals, ideas, approvals, and media downloads.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "muse-assistant": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:tsc": "tsc",
+    "dev": "tsc --watch",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test tests/*.test.ts",
+    "probe": "npm run build && node dist/index.js",
+    "probe:doctor": "npm run build && node scripts/dev-probe/doctor.mjs",
+    "probe:bundle": "npm run build && node scripts/dev-probe/doctor.mjs bundle",
+    "probe:live": "npm run build && node scripts/dev-probe/doctor.mjs live",
+    "probe:cdp": "npm run build && node scripts/dev-probe/cdp-recorder.mjs",
+    "bump": "npm version patch --no-git-tag-version && npm install",
+    "bump:patch": "npm version patch --no-git-tag-version && npm install",
+    "bump:minor": "npm version minor --no-git-tag-version && npm install",
+    "bump:major": "npm version major --no-git-tag-version && npm install",
+    "local:pack": "node scripts/publish-local.mjs --pack-only",
+    "local:publish": "node scripts/publish-local.mjs",
+    "local:uninstall": "npm uninstall -g muse-assistant"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "commander": "^14.0.0",
+    "impit": "^0.14.9",
+    "ws": "^8.18.1",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "muse",
+    "meta-muse",
+    "hatch",
+    "noise",
+    "ai",
+    "cli"
+  ],
+  "license": "MIT"
+}
