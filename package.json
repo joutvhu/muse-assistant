@@ -1,6 +1,6 @@
 {
   "name": "muse-assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Browser-free CLI and MCP server for Meta Muse (muse.ai): Noise-XX WebSocket gateway, multi-thread chat, feed, goals, ideas, approvals, and media downloads.",
   "type": "module",
   "main": "dist/index.js",
