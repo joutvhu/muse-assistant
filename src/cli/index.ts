@@ -420,10 +420,11 @@ export function createCliProgram(): Command {
   const goalsCmd = program
     .command("goals")
     .description("List Muse goals")
+    .option("-l, --limit <n>", "Limit number of goals")
     .option("--json", "Output JSON")
     .action(async (opts) => {
       const client = new MuseAssistantClient();
-      const goals = await client.listGoals();
+      const goals = await client.listGoals(parsePositiveInt(opts.limit, "--limit"));
       printOutput(goals, opts.json);
     });
 
@@ -438,10 +439,11 @@ export function createCliProgram(): Command {
   const ideasCmd = program
     .command("ideas")
     .description("List Muse idea cards")
+    .option("-l, --limit <n>", "Limit number of idea cards")
     .option("--json", "Output JSON")
     .action(async (opts) => {
       const client = new MuseAssistantClient();
-      const ideas = await client.listIdeaCards();
+      const ideas = await client.listIdeaCards(parsePositiveInt(opts.limit, "--limit"));
       printOutput(ideas, opts.json);
     });
 

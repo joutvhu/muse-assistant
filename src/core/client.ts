@@ -727,8 +727,8 @@ export class MuseAssistantClient {
     );
   }
 
-  async listGoals(): Promise<MuseGoalSummary[]> {
-    return this.withGateway((gw) => listGatewayGoals(gw));
+  async listGoals(limit?: number): Promise<MuseGoalSummary[]> {
+    return this.withGateway((gw) => listGatewayGoals(gw, limit));
   }
 
   async getGoal(id: string): Promise<unknown> {
@@ -737,8 +737,8 @@ export class MuseAssistantClient {
     );
   }
 
-  async listIdeaCards(): Promise<MuseIdeaCardSummary[]> {
-    return this.withGateway((gw) => listGatewayIdeaCards(gw));
+  async listIdeaCards(limit?: number): Promise<MuseIdeaCardSummary[]> {
+    return this.withGateway((gw) => listGatewayIdeaCards(gw, limit));
   }
 
   async getIdeaCard(ideaCardId: string): Promise<unknown> {

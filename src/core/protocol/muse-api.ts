@@ -193,30 +193,50 @@ export async function fetchGatewayStatus(
   });
 }
 
+function mapThreadSummary(rec: Record<string, unknown>): MuseThreadSummary {
+  return {
+    sessionId: String(rec.session_id ?? ""),
+    title: typeof rec.title === "string" ? rec.title : undefined,
+    pinned: Boolean(rec.pinned),
+    archived: Boolean(rec.archived),
+    isThread: typeof rec.is_thread === "boolean" ? rec.is_thread : undefined,
+    updatedAt: formatUpdatedAt(rec),
+    updatedAtMs:
+      typeof rec.updated_at_ms === "number" ? rec.updated_at_ms : undefined,
+  };
+}
+
 export async function listGatewayThreads(
   gw: MuseGateway,
   options: { includeArchived?: boolean } = {},
 ): Promise<MuseThreadSummary[]> {
-  const data = await gw.callJson<Record<string, unknown>>("sessions.list");
-  const sessions = Array.isArray(data.sessions) ? data.sessions : [];
-  const rows: MuseThreadSummary[] = [];
-  for (const s of sessions) {
-    if (!s || typeof s !== "object") continue;
-    const rec = s as Record<string, unknown>;
-    const archived = Boolean(rec.archived);
-    if (!options.includeArchived && archived) continue;
-    rows.push({
-      sessionId: String(rec.session_id ?? ""),
-      title: typeof rec.title === "string" ? rec.title : undefined,
-      pinned: Boolean(rec.pinned),
-      archived,
-      isThread: typeof rec.is_thread === "boolean" ? rec.is_thread : undefined,
-      updatedAt: formatUpdatedAt(rec),
-      updatedAtMs:
-        typeof rec.updated_at_ms === "number" ? rec.updated_at_ms : undefined,
-    });
-  }
-  return redactSecrets(rows);
+  const activeData = await gw.callJson<Record<string, unknown>>("sessions.list");
+  const archivedData = options.includeArchived
+    ? await gw.callJson<Record<string, unknown>>("sessions.list", {
+        query: { view: "archived" },
+      })
+    : null;
+
+  const byId = new Map<string, MuseThreadSummary>();
+  const anonymousRows: MuseThreadSummary[] = [];
+  const collect = (data: Record<string, unknown> | null) => {
+    if (!data) return;
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    for (const s of sessions) {
+      if (!s || typeof s !== "object") continue;
+      const row = mapThreadSummary(s as Record<string, unknown>);
+      if (!options.includeArchived && row.archived) continue;
+      if (row.sessionId) {
+        byId.set(row.sessionId, row);
+      } else {
+        anonymousRows.push(row);
+      }
+    }
+  };
+
+  collect(activeData);
+  collect(archivedData);
+  return redactSecrets([...byId.values(), ...anonymousRows]);
 }
 
 export async function getGatewayHistory(
@@ -334,23 +354,24 @@ export async function listGatewayFeed(
 
 export async function listGatewayGoals(
   gw: MuseGateway,
+  limit?: number,
 ): Promise<MuseGoalSummary[]> {
   const data = await gw.callJson<Record<string, unknown>>("goals.list");
   const goals = Array.isArray(data.goals) ? data.goals : [];
-  return redactSecrets(
-    goals
-      .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
-      .map((g) => ({
-        id: (g.id ?? g.goal_id) as string | undefined,
-        title: typeof g.title === "string" ? g.title : undefined,
-        status: typeof g.status === "string" ? g.status : undefined,
-        subtitle: typeof g.subtitle === "string" ? g.subtitle : undefined,
-      })),
-  );
+  const rows = goals
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+    .map((g) => ({
+      id: (g.id ?? g.goal_id) as string | undefined,
+      title: typeof g.title === "string" ? g.title : undefined,
+      status: typeof g.status === "string" ? g.status : undefined,
+      subtitle: typeof g.subtitle === "string" ? g.subtitle : undefined,
+    }));
+  return redactSecrets(limit && limit > 0 ? rows.slice(0, limit) : rows);
 }
 
 export async function listGatewayIdeaCards(
   gw: MuseGateway,
+  limit?: number,
 ): Promise<MuseIdeaCardSummary[]> {
   const data = await gw.callJson<Record<string, unknown>>("api.idea-cards.list");
   const sections = Array.isArray(data.sections) ? data.sections : [];
@@ -373,7 +394,7 @@ export async function listGatewayIdeaCards(
       });
     }
   }
-  return redactSecrets(rows);
+  return redactSecrets(limit && limit > 0 ? rows.slice(0, limit) : rows);
 }
 
 export async function listGatewayApprovals(gw: MuseGateway): Promise<unknown> {

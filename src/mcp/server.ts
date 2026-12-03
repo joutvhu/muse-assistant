@@ -329,7 +329,9 @@ export function createMuseMcpServer(): McpServer {
           if (id) {
             return toJsonResult({ view, id, detail: await client.getGoal(id) });
           }
-          return toJsonResult(formatMcpFeed("goals", await client.listGoals()));
+          return toJsonResult(
+            formatMcpFeed("goals", await client.listGoals(limit)),
+          );
         }
         if (view === "ideas") {
           if (id) {
@@ -340,7 +342,7 @@ export function createMuseMcpServer(): McpServer {
             });
           }
           return toJsonResult(
-            formatMcpFeed("ideas", await client.listIdeaCards()),
+            formatMcpFeed("ideas", await client.listIdeaCards(limit)),
           );
         }
         return toJsonResult(formatMcpFeed("feed", await client.listFeed(limit)));

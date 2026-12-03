@@ -40,15 +40,45 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
 
   try {
     let historyCalls = 0;
+    const sessionListQueries: Array<unknown> = [];
     const fakeGateway = {
       vmId: "vm-test",
-      async callJson(method: string) {
+      async callJson(method: string, opts?: { query?: Record<string, unknown> }) {
         if (method === "sessions.list") {
+          sessionListQueries.push(opts?.query ?? null);
+          if (opts?.query?.view === "archived") {
+            return {
+              sessions: [{ session_id: "s-arch", title: "Archived 1", pinned: false, archived: true }],
+            };
+          }
           return { sessions: [{ session_id: "s1", title: "Side 1", pinned: true, archived: false }] };
         }
         if (method === "chat.unread_count") return { count: 2 };
         if (method === "identity") return { name: "Muse" };
         if (method === "vm.health") return { status: "healthy" };
+        if (method === "goals.list") {
+          return {
+            goals: [
+              { id: "g1", title: "Goal 1" },
+              { id: "g2", title: "Goal 2" },
+              { id: "g3", title: "Goal 3" },
+            ],
+          };
+        }
+        if (method === "api.idea-cards.list") {
+          return {
+            sections: [
+              {
+                title: "Ideas",
+                cards: [
+                  { id: "i1", title: "Idea 1" },
+                  { id: "i2", title: "Idea 2" },
+                  { id: "i3", title: "Idea 3" },
+                ],
+              },
+            ],
+          };
+        }
         if (method === "chat.history") {
           historyCalls += 1;
           if (historyCalls === 1) return { chat_events: [{ seq: 1 }] };
@@ -96,6 +126,29 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
     const threads = await client.listThreads();
     assert.equal(threads.length, 1);
     assert.equal(threads[0].sessionId, "s1");
+
+    const allThreads = await client.listThreads({ includeArchived: true });
+    assert.equal(allThreads.length, 2);
+    assert.deepEqual(
+      allThreads.map((t) => t.sessionId),
+      ["s1", "s-arch"],
+    );
+    assert.equal(allThreads[1].archived, true);
+    assert.deepEqual(sessionListQueries.slice(-2), [null, { view: "archived" }]);
+
+    const limitedGoals = await client.listGoals(2);
+    assert.equal(limitedGoals.length, 2);
+    assert.deepEqual(
+      limitedGoals.map((g) => g.id),
+      ["g1", "g2"],
+    );
+
+    const limitedIdeas = await client.listIdeaCards(2);
+    assert.equal(limitedIdeas.length, 2);
+    assert.deepEqual(
+      limitedIdeas.map((i) => i.id),
+      ["i1", "i2"],
+    );
 
     const askRes = await client.ask({
       prompt: "Hello Muse",
@@ -155,6 +208,56 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
     });
     assert.equal(formatted.authenticated, true);
     assert.equal(formatted.vmId, "vm-test");
+
+    const heavyFormatted = formatMcpStatus({
+      dataDir: dir,
+      nodeId: "node-1",
+      vmId: "vm-test",
+      cookies: client.cookieStore.summarize(),
+      authenticated: true,
+      schema: { buildLabel: "baseline", source: "baseline", routeCount: 258 },
+      gateway: {
+        vmId: "vm-test",
+        reachable: true,
+        health: {
+          all_healthy: "HEALTHY",
+          ws_reachable: true,
+          core_loop: { huge: "x".repeat(20_000) },
+          resources: {
+            cpu_usage_percent: 1.5,
+            memory_usage_percent: 22.1,
+            disk_usage_percent: 3.4,
+            vm_uptime: 500,
+            accounting: { huge: "y".repeat(20_000) },
+          },
+          components: [
+            { name: "jarvis", healthy: "ALIVE" },
+            { name: "worker", healthy: "DEGRADED", active_state: "failed", message: "boom" },
+          ],
+          scheduler_loop: { state: "running", tick_stale: false, stages: [1, 2, 3] },
+        },
+        identity: {
+          name: "Muse",
+          name_set: false,
+          avatar: { video_variants: { idle: "assets/idle.mp4" } },
+        },
+        sessionCount: 1,
+        unreadCount: 2,
+        unread: { count: 2 },
+      },
+    });
+    const heavyJson = JSON.stringify(heavyFormatted);
+    assert.ok(heavyJson.length < 2000);
+    const heavyGw = heavyFormatted.gateway as Record<string, unknown>;
+    const heavyHealth = heavyGw.health as Record<string, unknown>;
+    assert.equal(heavyHealth.all_healthy, "HEALTHY");
+    assert.deepEqual(heavyHealth.components, {
+      total: 2,
+      unhealthy: [
+        { name: "worker", healthy: "DEGRADED", active_state: "failed", message: "boom" },
+      ],
+    });
+    assert.deepEqual(heavyGw.identity, { name: "Muse", name_set: false, hasAvatar: true });
 
     const askFormatted = formatMcpAskResponse({
       ok: true,
