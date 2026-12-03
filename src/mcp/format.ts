@@ -186,6 +186,7 @@ export function formatMcpAskResponse(
     ...(res.reply ? { reply: res.reply } : {}),
     ...(res.mediaUrls ? { mediaUrls: res.mediaUrls } : {}),
     ...(res.media ? { media: res.media } : {}),
+    ...(res.mediaErrors ? { mediaErrors: res.mediaErrors } : {}),
     ...(res.note ? { note: res.note } : {}),
   };
 }

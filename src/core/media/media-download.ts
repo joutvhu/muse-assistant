@@ -6,6 +6,7 @@ import {
   getImagesDir,
   getVideosDir,
 } from "../config/paths.js";
+import { MuseGateway } from "../transport/gateway.js";
 import { BrowserHttpClient } from "../transport/http-client.js";
 
 export interface DownloadedMediaItem {
@@ -58,38 +59,62 @@ function defaultDirForKind(kind: DownloadedMediaItem["kind"]): string {
   return getDownloadsDir();
 }
 
+function isMediaUrlCandidate(url: string): boolean {
+  return (
+    /\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|pdf)(\?|$)/i.test(url) ||
+    /muse\.ai\/|metaaivm\.com\/|fbcdn\.net\/|fbsbx\.com\/|artifact|media|download/i.test(
+      url,
+    )
+  );
+}
+
+export function resolveGatewayMediaPath(rawUrl: string): string | null {
+  if (rawUrl.startsWith("/")) {
+    return rawUrl;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase().endsWith(".metaaivm.com")) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export function extractMediaUrlsFromTextAndPayload(
   text: string,
   raw?: unknown,
+  vmId?: string,
 ): string[] {
   const urls = new Set<string>();
+  const sandboxPaths = new Set<string>();
   const urlRe = /https?:\/\/[^\s"'<>)\]]+/gi;
+  const sandboxRe = /sandbox:\/\/(workspace\/[^\s"'<>)\]]+)/gi;
 
   for (const m of text.matchAll(urlRe)) {
     const cleaned = m[0].replace(/[.,;:!?]+$/, "");
-    if (
-      /\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|pdf)(\?|$)/i.test(cleaned) ||
-      /muse\.ai\/|metaaivm\.com\/|fbcdn\.net\/|fbsbx\.com\/|artifact|media|download/i.test(
-        cleaned,
-      )
-    ) {
+    if (isMediaUrlCandidate(cleaned)) {
       urls.add(cleaned);
     }
   }
+  for (const m of text.matchAll(sandboxRe)) {
+    sandboxPaths.add(m[1].replace(/[.,;:!?]+$/, ""));
+  }
 
   const walk = (node: unknown, depth = 0) => {
-    if (depth > 6 || !node) return;
+    if (depth > 8 || !node) return;
     if (typeof node === "string") {
       if (/^https?:\/\//i.test(node)) {
         for (const m of node.matchAll(urlRe)) {
           const cleaned = m[0].replace(/[.,;:!?]+$/, "");
-          if (
-            /\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|pdf)(\?|$)/i.test(cleaned) ||
-            /fbcdn|fbsbx|artifact|media|download|muse\.ai|metaaivm/i.test(cleaned)
-          ) {
+          if (isMediaUrlCandidate(cleaned)) {
             urls.add(cleaned);
           }
         }
+      } else if (/^sandbox:\/\/workspace\//i.test(node)) {
+        sandboxPaths.add(node.slice("sandbox://".length));
       }
       return;
     }
@@ -99,31 +124,66 @@ export function extractMediaUrlsFromTextAndPayload(
     }
     if (typeof node === "object") {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        if (/url|href|src|media|artifact|attachment/i.test(k) || typeof v === "object") {
-          walk(v, depth + 1);
+        if (k === "image_path" && typeof v === "string" && v.startsWith("workspace/")) {
+          sandboxPaths.add(v);
         }
+        walk(v, depth + 1);
       }
     }
   };
   walk(raw);
+
+  if (vmId && sandboxPaths.size > 0) {
+    const existingList = [...urls];
+    for (const sp of sandboxPaths) {
+      const covered = existingList.some((u) => u.includes(`/${sp}`));
+      if (!covered) {
+        urls.add(`https://${vmId}.metaaivm.com/media/raw/${sp}`);
+      }
+    }
+  }
+
   return [...urls];
 }
 
 export async function downloadMuseMediaUrl(
   http: BrowserHttpClient,
   url: string,
-  options: { outputDir?: string; outputPath?: string } = {},
+  options: { outputDir?: string; outputPath?: string; gateway?: MuseGateway } = {},
 ): Promise<DownloadedMediaItem> {
-  const res = await http.request(url, {
-    method: "GET",
-    timeoutMs: 120_000,
-  });
-  if (!res.ok) {
-    res.dispose();
-    throw new Error(`Failed to download media (${res.status}): ${url}`);
+  const gwPath = resolveGatewayMediaPath(url);
+  let bytes: Buffer;
+  let mimeType = "application/octet-stream";
+
+  if (gwPath) {
+    if (!options.gateway || typeof options.gateway.requestPath !== "function") {
+      throw new Error(
+        `Muse VM media URL requires an active Noise gateway session: ${url}`,
+      );
+    }
+    const res = await options.gateway.requestPath("GET", gwPath, {
+      timeoutMs: 120_000,
+    });
+    bytes = res.body;
+    const ctHeader = res.headers.find(
+      (h) => h.key.toLowerCase() === "content-type",
+    );
+    if (ctHeader?.value) {
+      mimeType = ctHeader.value;
+    }
+  } else {
+    const res = await http.request(url, {
+      method: "GET",
+      timeoutMs: 120_000,
+    });
+    if (!res.ok) {
+      res.dispose();
+      throw new Error(`Failed to download media (${res.status}): ${url}`);
+    }
+    bytes = Buffer.from(await res.bytes());
+    mimeType = res.headers.get("content-type") || "application/octet-stream";
   }
-  const bytes = Buffer.from(await res.bytes());
-  const mimeType = res.headers.get("content-type") || "application/octet-stream";
+
   const kind = classifyMime(mimeType, url);
   const ext = inferExtension(mimeType, url);
 

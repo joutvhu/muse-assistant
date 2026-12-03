@@ -40,11 +40,11 @@ export function createMuseMcpServer(): McpServer {
       title: "Muse Assistant",
       version: getPackageVersion(),
       description:
-        "Browser-free MCP server for Meta Muse (muse.ai) over Noise-XX WebSocket: delegates research, browser/VM tasks, image/video creation, side chats, feed/goals/ideas, and human-in-the-loop approvals.",
+        "Browser-free MCP server bridging AI agents to the user's personal Meta Muse agent (muse.ai) on a cloud VM: delegates cloud browser/computer-use tasks, web research, media creation with local download, persistent side chats, personalized feed/goals/ideas, and sentinel approvals.",
     },
     {
       instructions:
-        "Use Muse Assistant to delegate tasks to the user's personal Meta Muse agent (muse.ai): (1) run browser/computer-use tasks, research, or media creation via `muse_chat`, (2) inspect persistent side chats, history, or pending sentinel approvals via `muse_sessions`, (3) read personalized feeds, goals, or idea cards via `muse_feed`, and (4) manage side chats or approve/deny pending agent actions via `muse_manage_session`. If the VM is sleeping, call `muse_wake`.",
+        "Muse Assistant connects you to the user's personal Meta Muse cloud agent (muse.ai) running on a dedicated VM over Noise-XX WebSocket. Use it when tasks go beyond your local workspace and need Muse's cloud VM or personal context: (1) delegate cloud browser/computer-use workflows, live-web tasks, research, or media creation via `muse_chat` (returned media links auto-download locally unless `saveMedia: false`); (2) inspect persistent side chats, conversation history, or pending sentinel egress approvals via `muse_sessions`; (3) read personalized daily feeds, goals, or idea cards via `muse_feed`; (4) manage side chats, execute idea cards, or approve/deny sentinel requests via `muse_manage_session`; (5) check auth/VM health/unread count via `muse_status`, or wake a sleeping VM via `muse_wake`. Decision rules: do NOT delegate local code edits, local file reads, or local shell/test commands to Muse (its VM has no access to the local repo). For distinct or long-running delegated work, start an isolated thread (`newThread: true` with `title`/`alias`) and use `fireAndForget: true` when appropriate so you can poll progress later with `muse_sessions`; confirm with the user before `decide_approval`, `execute_idea`, or `muse_delete_session`.",
     },
   );
 
@@ -53,7 +53,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "Check Muse Status",
       description:
-        "Check Muse authentication status, assigned VM ID, VM reachability/health, identity, session count, unread count, and synced schema build label.",
+        "Check Muse authentication status, assigned VM ID, VM reachability/health, identity, session count, unread count, and synced schema build label. Use first to diagnose connection/auth state or check whether the VM is awake and has unread activity.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -77,7 +77,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "Wake Muse VM",
       description:
-        "Request a wake-up for the user's personal Muse VM when it is sleeping or temporarily unavailable.",
+        "Request a wake-up for the user's personal Muse VM when it is sleeping or temporarily unavailable (e.g. before retrying `muse_chat` or `muse_sessions`).",
       inputSchema: {},
       annotations: {
         readOnlyHint: false,
@@ -101,7 +101,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "List or Inspect Muse Sessions",
       description:
-        "Read-only inspector for Muse chats and pending approvals. Pass `session` (ID or local alias) or `history: true` to read messages, pass `approvals: true` to inspect pending sentinel approvals, or omit both to list persistent side chats.",
+        "Read-only inspector for Muse chats and pending approvals. Pass `session` (ID or local alias) or `history: true` to read messages and poll `fireAndForget` task progress, pass `approvals: true` to inspect pending sentinel egress approvals, or omit both to list persistent side chats.",
       inputSchema: {
         session: z
           .string()
@@ -168,7 +168,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "Chat or Delegate Work to Muse",
       description:
-        "Send natural-language instructions or prompts to the Muse agent (main chat or a specific side chat). Optionally start a new side chat, wait for the genuine assistant reply, or dispatch fire-and-forget for long computer-use jobs, and auto-download any returned media links.",
+        "Send natural-language instructions or prompts to the Muse cloud agent (main chat or a specific side chat). Best for delegating cloud browser/computer-use workflows, web research, media creation, or continuing a Muse conversation. Supports starting an isolated side chat (`newThread`), waiting for the genuine assistant reply, dispatching `fireAndForget` for long jobs, and auto-downloading returned media links to disk.",
       inputSchema: {
         prompt: z
           .string()
@@ -298,7 +298,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "Read Muse Feed, Goals, or Idea Cards",
       description:
-        "Read-only access to Muse personalized feed items, goals, or idea cards (or inspect a specific goal/idea card by ID).",
+        "Read-only access to the user's Muse personal context: browse personalized feed items, tracked goals, or actionable idea cards (or inspect a specific goal/idea card by ID).",
       inputSchema: {
         view: z
           .enum(["feed", "goals", "ideas"])
@@ -357,7 +357,7 @@ export function createMuseMcpServer(): McpServer {
     {
       title: "Manage Muse Session, Idea, or Approval",
       description:
-        "Non-destructive mutations: start a side chat, rename/pin/unpin/archive/unarchive/mark_seen a session, decide a pending sentinel approval, or execute an idea card.",
+        "Non-destructive mutations: start a side chat, rename/pin/unpin/archive/unarchive/mark_seen a session, decide a pending sentinel approval (`approve`/`deny`), or execute an idea card. Confirm with the user before approving/denying sentinel requests or executing idea cards.",
       inputSchema: {
         action: z
           .enum([

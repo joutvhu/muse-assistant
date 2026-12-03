@@ -1,6 +1,32 @@
 # Muse Assistant
 
-Browser-free CLI and MCP server for **Meta Muse (`muse.ai`)**: connects directly to your personal Muse VM gateway over `wss://hatch.metaaivm.com/v1/noise` using a pure-TypeScript `Noise_XX_25519_AESGCM_SHA256` transport and Protobuf framing — no browser window required after signing in once.
+Connect your terminal and AI coding agents (Kiro, Claude Code, Cursor, Codex, etc.) directly to your personal **Meta Muse (`muse.ai`)** cloud AI agent — no open browser window required after signing in once.
+
+Under the hood, `muse-assistant` speaks directly to your personal Muse VM gateway over `wss://hatch.metaaivm.com/v1/noise` using a self-contained TypeScript `Noise_XX_25519_AESGCM_SHA256` transport, Protobuf framing, and DPAPI/AES-256-GCM encrypted session cookies.
+
+## What it can do
+
+- **Delegate cloud browser & computer-use tasks:** Send natural-language tasks to your personal Muse VM (synchronously or `fireAndForget` in the background) and receive the genuine assistant reply while filtering out proactive pushes.
+- **Auto-download generated media & attachments:** Extract image, video, and file URLs from Muse replies and save them straight to disk (`~/Pictures/muse`, `~/Videos/muse`, `~/Downloads/muse`, or a custom folder).
+- **Manage persistent multi-thread conversations:** Work in the main chat or isolated side chats (`--new-thread`, local `--alias`), inspect history, and rename, pin, archive, unarchive, mark seen, or delete threads.
+- **Access personal Muse context:** Browse your personalized **feed**, tracked **goals**, and **idea cards**, react to feed items, or execute an idea card directly into a session.
+- **Handle human-in-the-loop sentinel approvals:** Inspect pending sentinel egress/action requests raised by Muse and approve or deny them from CLI or MCP.
+- **Monitor & wake your VM:** Check authentication, VM health, unread counts, and live schema sync status, or wake a sleeping Muse VM on demand.
+
+## When AI agents should use this MCP
+
+Muse runs in the user's **remote Meta AI cloud VM**, separate from your local repository. An AI agent should choose `muse-assistant` MCP when a task requires Muse's cloud environment or personal workspace rather than local code tools:
+
+| Use Muse MCP when you need to… | Recommended tool(s) |
+| --- | --- |
+| **Run cloud browser / computer-use workflows** (interact with live websites, web apps, or multi-step web tasks inside Muse's VM without blocking local work) | `muse_chat` (use `newThread: true` + `alias` to isolate; `fireAndForget: true` for long jobs) |
+| **Research or create media/deliverables via Muse** and save outputs locally | `muse_chat` (`saveMedia: true` by default downloads returned files to disk) |
+| **Continue or inspect Muse conversations** or poll progress on a background `fireAndForget` job | `muse_sessions` (list threads or read history), `muse_chat` (pass `session` ID/alias) |
+| **Read the user's Muse workspace** (personalized daily feed, active goals, or idea cards) or run an idea card | `muse_feed` (`view: "feed" \| "goals" \| "ideas"`), `muse_manage_session` (`action: "execute_idea"`) |
+| **Check or resolve sentinel human-in-the-loop approvals** when Muse pauses for permission | `muse_sessions` (`approvals: true`), then confirm with the user before `muse_manage_session` (`decide_approval`) |
+| **Check VM availability or wake a sleeping VM** before/after a connection error | `muse_status`, `muse_wake` |
+
+**When NOT to use Muse MCP:** Do not delegate local repository edits, local file reads, or local `git`/build/test commands to Muse — its cloud VM has no access to your local workspace. Keep local engineering tasks in your local agent tools and reserve Muse MCP for remote browser/VM tasks, personal Muse context, and media workflows.
 
 ## Quick start
 

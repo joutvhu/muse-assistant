@@ -11,6 +11,7 @@ import {
   encodeNoiseTransportFrame,
   encodeServiceFrame,
   encodeServiceRequest,
+  Header,
   ServiceFrame,
   ServiceType,
 } from "./protobuf-codec.js";
@@ -310,7 +311,21 @@ export class MuseGateway {
     preallocatedStreamId?: number,
   ): Promise<number> {
     const route = this.resolveRoute(method);
-    let reqPath = route.path;
+    return this.openPath(
+      route.http,
+      route.path,
+      { ...options, service: route.service },
+      preallocatedStreamId,
+    );
+  }
+
+  private async openPath(
+    verb: RouteDefinition["http"],
+    pathTemplate: string,
+    options: GatewayCallOptions & { service?: RouteDefinition["service"] } = {},
+    preallocatedStreamId?: number,
+  ): Promise<number> {
+    let reqPath = pathTemplate;
     for (const [k, v] of Object.entries(options.pathParams ?? {})) {
       reqPath = reqPath.replace(`{${k}}`, encodeURIComponent(String(v)));
     }
@@ -350,16 +365,245 @@ export class MuseGateway {
       streamId: sid,
       kind: "request",
       request: {
-        verb: route.http,
+        verb,
         path: reqPath,
         headers,
         body: rawBody,
         endBody: true,
       },
     });
-    const serviceId = SERVICE_ID_MAP[route.service ?? "daemon"] ?? ServiceType.DAEMON;
+    const serviceId = SERVICE_ID_MAP[options.service ?? "daemon"] ?? ServiceType.DAEMON;
     await this.sendEnvelope(serviceId, frame);
     return sid;
+  }
+
+  async requestPath(
+    verb: RouteDefinition["http"],
+    reqPath: string,
+    options: GatewayCallOptions & { service?: RouteDefinition["service"] } = {},
+  ): Promise<{ status: number; headers: Header[]; body: Buffer }> {
+    let query = options.query;
+    let body = options.body;
+    if (
+      verb === "GET" &&
+      body !== undefined &&
+      body !== null &&
+      query === undefined &&
+      typeof body === "object" &&
+      !Buffer.isBuffer(body)
+    ) {
+      query = body as Record<string, string | number | boolean | undefined | null>;
+      body = undefined;
+    }
+
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    const sid = this.nextStreamId++;
+
+    return new Promise((resolve, reject) => {
+      let status: number | null = null;
+      let headers: Header[] = [];
+      const chunks: Buffer[] = [];
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.streamConsumers.delete(sid);
+        if (err) {
+          reject(err);
+          return;
+        }
+        const payload = Buffer.concat(chunks);
+        if (status === null) {
+          reject(new Error(`No response status for ${verb} ${reqPath}`));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          reject(
+            new GatewayError(
+              status,
+              payload.subarray(0, 500).toString("utf8"),
+            ),
+          );
+          return;
+        }
+        resolve({ status, headers, body: payload });
+      };
+
+      const timer = setTimeout(() => {
+        finish(new Error(`Timeout waiting for ${verb} ${reqPath} after ${timeoutMs}ms`));
+      }, timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+
+      this.streamConsumers.set(sid, {
+        onError: (err) => finish(err),
+        onFrame: (sf) => {
+          if (sf.kind === "response") {
+            status = sf.response.status;
+            headers = sf.response.headers;
+            if (sf.response.body.length > 0) chunks.push(sf.response.body);
+            if (sf.response.endBody) finish();
+          } else if (sf.kind === "body_chunk") {
+            if (sf.bodyChunk.data.length > 0) chunks.push(sf.bodyChunk.data);
+            if (sf.bodyChunk.endBody) finish();
+          } else if (sf.kind === "reset") {
+            finish(
+              new GatewayError(
+                -1,
+                `Stream reset ${sf.reset.code}: ${sf.reset.reason}`,
+              ),
+            );
+          }
+        },
+      });
+
+      this.openPath(
+        verb,
+        reqPath,
+        {
+          service: options.service,
+          pathParams: options.pathParams,
+          body,
+          query,
+        },
+        sid,
+      ).catch((err) => finish(err instanceof Error ? err : new Error(String(err))));
+    });
+  }
+
+  async openStreamAndAck(
+    method: string,
+    options: GatewayCallOptions & { ackTimeoutMs?: number } = {},
+  ): Promise<{ streamId: number; status: number; firstRecord?: Buffer }> {
+    const timeoutMs = options.timeoutMs ?? 15_000;
+    const ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
+    const sid = this.nextStreamId++;
+
+    return new Promise((resolve, reject) => {
+      let status: number | null = null;
+      let buf: Buffer = Buffer.alloc(0);
+      let settled = false;
+      let ackTimer: NodeJS.Timeout | undefined;
+
+      const cleanup = () => {
+        clearTimeout(responseTimer);
+        if (ackTimer) clearTimeout(ackTimer);
+        this.streamConsumers.delete(sid);
+      };
+
+      const finishError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const finishOk = (firstRecord?: Buffer) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({
+          streamId: sid,
+          status: status ?? 200,
+          ...(firstRecord && firstRecord.length > 0 ? { firstRecord } : {}),
+        });
+      };
+
+      const tryExtractFirstRecord = (): Buffer | undefined => {
+        const nl = buf.indexOf(0x0a);
+        if (nl !== -1) {
+          const line = buf.subarray(0, nl).toString("utf8").trim();
+          if (line) return Buffer.from(line, "utf8");
+        }
+        return undefined;
+      };
+
+      const responseTimer = setTimeout(() => {
+        finishError(new Error(`Timeout waiting for ${method} ack after ${timeoutMs}ms`));
+      }, timeoutMs);
+      if (typeof responseTimer.unref === "function") responseTimer.unref();
+
+      const armAckTimer = (ms: number, onTimeout: () => void) => {
+        if (ackTimer) clearTimeout(ackTimer);
+        ackTimer = setTimeout(onTimeout, ms);
+        if (typeof ackTimer.unref === "function") ackTimer.unref();
+      };
+
+      this.streamConsumers.set(sid, {
+        onError: (err) => finishError(err),
+        onFrame: (sf) => {
+          if (sf.kind === "response") {
+            status = sf.response.status;
+            clearTimeout(responseTimer);
+            if (sf.response.body.length > 0) {
+              buf = Buffer.concat([buf, sf.response.body]);
+            }
+            if (status < 200 || status >= 300) {
+              if (sf.response.endBody) {
+                finishError(new GatewayError(status, buf.subarray(0, 500).toString("utf8")));
+              } else {
+                armAckTimer(1_000, () => {
+                  finishError(new GatewayError(status!, buf.subarray(0, 500).toString("utf8")));
+                });
+              }
+              return;
+            }
+            const first = tryExtractFirstRecord();
+            if (first) {
+              finishOk(first);
+              return;
+            }
+            if (sf.response.endBody) {
+              const trimmed = buf.toString("utf8").trim();
+              finishOk(trimmed ? Buffer.from(trimmed, "utf8") : undefined);
+              return;
+            }
+            armAckTimer(ackTimeoutMs, () => {
+              const trimmed = buf.toString("utf8").trim();
+              finishOk(trimmed ? Buffer.from(trimmed, "utf8") : undefined);
+            });
+          } else if (sf.kind === "body_chunk") {
+            if (sf.bodyChunk.data.length > 0) {
+              buf = Buffer.concat([buf, sf.bodyChunk.data]);
+            }
+            if (status !== null && (status < 200 || status >= 300)) {
+              if (sf.bodyChunk.endBody) {
+                finishError(new GatewayError(status, buf.subarray(0, 500).toString("utf8")));
+              }
+              return;
+            }
+            if (status !== null) {
+              const first = tryExtractFirstRecord();
+              if (first) {
+                finishOk(first);
+                return;
+              }
+              if (sf.bodyChunk.endBody) {
+                const trimmed = buf.toString("utf8").trim();
+                finishOk(trimmed ? Buffer.from(trimmed, "utf8") : undefined);
+              }
+            }
+          } else if (sf.kind === "reset") {
+            if (status !== null && status >= 200 && status < 300) {
+              const trimmed = buf.toString("utf8").trim();
+              finishOk(trimmed ? Buffer.from(trimmed, "utf8") : undefined);
+            } else {
+              finishError(
+                new GatewayError(
+                  -1,
+                  `Stream reset ${sf.reset.code}: ${sf.reset.reason}`,
+                ),
+              );
+            }
+          }
+        },
+      });
+
+      this.open(method, options, sid).catch((err) =>
+        finishError(err instanceof Error ? err : new Error(String(err))),
+      );
+    });
   }
 
   async request(method: string, options: GatewayCallOptions = {}): Promise<Buffer> {

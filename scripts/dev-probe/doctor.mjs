@@ -41,17 +41,33 @@ Subcommands:
 }
 
 async function runBundleCheck() {
+  ensureDir(LIVE_HOME_DIR);
+  const srcCookies = getCookiesPath();
+  const srcKey = getMasterKeyPath();
+  if (fs.existsSync(srcCookies) && fs.existsSync(srcKey)) {
+    fs.copyFileSync(srcCookies, path.join(LIVE_HOME_DIR, "cookies.enc.json"));
+    fs.copyFileSync(srcKey, path.join(LIVE_HOME_DIR, "master.key"));
+  }
+
   const cookieStore = new CookieStore(
     path.join(LIVE_HOME_DIR, "cookies.enc.json"),
     path.join(LIVE_HOME_DIR, "master.key"),
   );
   const http = new BrowserHttpClient(cookieStore);
-  const res = await http.request(`${MUSE_ORIGIN}/`, {
+  let res = await http.request(`${MUSE_ORIGIN}/home`, {
     method: "GET",
     headers: { accept: "text/html,*/*" },
     timeoutMs: 20_000,
   });
-  const html = await res.text();
+  let html = await res.text();
+  if (!res.ok || extractChunkUrlsFromHtml(html).length === 0) {
+    res = await http.request(`${MUSE_ORIGIN}/`, {
+      method: "GET",
+      headers: { accept: "text/html,*/*" },
+      timeoutMs: 20_000,
+    });
+    html = await res.text();
+  }
   const dplId = extractDeploymentIdFromHtml(html);
   const chunkUrls = extractChunkUrlsFromHtml(html);
 
@@ -59,7 +75,7 @@ async function runBundleCheck() {
   const extractedMap = new Map();
   let scannedChunks = 0;
 
-  for (const url of chunkUrls.slice(0, 80)) {
+  for (const url of chunkUrls.slice(0, 200)) {
     const cr = await http.request(url, { method: "GET", headers: { accept: "*/*" }, timeoutMs: 15_000 });
     if (!cr.ok) {
       cr.dispose();

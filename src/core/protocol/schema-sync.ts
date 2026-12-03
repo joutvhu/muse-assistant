@@ -46,12 +46,12 @@ export function extractChunkUrlsFromHtml(html: string, origin = MUSE_ORIGIN): st
 /**
  * Extracts Muse gateway route table definitions embedded in JS bundles.
  * Handles both unminified (`method: "x", http: "GET", path: "/y"`) and minified
- * (`method:"x",http:"GET",path:"/y"`) object literals regardless of key order.
+ * (`method:"x",httpMethod:"GET",path:"/y"`) object literals regardless of key order.
  */
 export function extractRoutesFromBundleText(jsText: string): RouteDefinition[] {
   const found = new Map<string, RouteDefinition>();
-  const objRe = /\{[^{}]{0,260}\bmethod\s*:\s*["']([a-zA-Z0-9_.-]+)["'][^{}]{0,260}\}/g;
-  const httpRe = /\bhttp\s*:\s*["'](GET|POST|PATCH|DELETE|PUT)["']/;
+  const objRe = /\{[^{}]{0,360}\bmethod\s*:\s*["']([a-zA-Z0-9_.-]+)["'][^{}]{0,360}\}/g;
+  const httpRe = /\b(?:http|httpMethod)\s*:\s*["'](GET|POST|PATCH|DELETE|PUT)["']/;
   const pathRe = /\bpath\s*:\s*["'](\/[^"']+)["']/;
   const serviceRe = /\bservice\s*:\s*["'](daemon|sentinel|vault|authd)["']/;
   const noiseOnlyRe = /\bnoiseOnly\s*:\s*(true|!0)\b/;
@@ -169,15 +169,28 @@ export class SchemaRegistry {
     http: BrowserHttpClient,
     options: { force?: boolean; maxChunks?: number } = {},
   ): Promise<MuseSchema> {
-    const res = await http.request(`${MUSE_ORIGIN}/`, {
-      method: "GET",
-      headers: {
-        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-      timeoutMs: 20_000,
-    });
-    const html = await res.text();
-    if (res.status < 200 || res.status >= 300) {
+    let html = "";
+    let ok = false;
+    for (const pagePath of ["/home", "/"]) {
+      try {
+        const res = await http.request(`${MUSE_ORIGIN}${pagePath}`, {
+          method: "GET",
+          headers: {
+            accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          },
+          timeoutMs: 20_000,
+        });
+        const body = await res.text();
+        if (res.status >= 200 && res.status < 300 && extractChunkUrlsFromHtml(body).length > 0) {
+          html = body;
+          ok = true;
+          break;
+        }
+      } catch {
+        // try next candidate path
+      }
+    }
+    if (!ok) {
       return this.schema;
     }
 
@@ -186,7 +199,7 @@ export class SchemaRegistry {
       return this.schema;
     }
 
-    const chunkUrls = extractChunkUrlsFromHtml(html).slice(0, options.maxChunks ?? 80);
+    const chunkUrls = extractChunkUrlsFromHtml(html).slice(0, options.maxChunks ?? 200);
     const merged = buildRouteMap(BASELINE_ROUTES);
     let discoveredCount = 0;
 

@@ -173,10 +173,11 @@ class MockNoiseServerSocket extends EventEmitter implements WebSocketLike {
   }
 }
 
-test("MuseGateway completes Noise handshake, unary JSON call (with multi-chunk reassembly), and NDJSON subscribe", async () => {
+test("MuseGateway completes Noise handshake, unary JSON call (with multi-chunk reassembly), NDJSON subscribe, openStreamAndAck, and requestPath", async () => {
   const routes = new Map<string, RouteDefinition>([
     ["sessions.list", { method: "sessions.list", http: "GET", path: "/api/session/list" }],
     ["chat.subscribe", { method: "chat.subscribe", http: "POST", path: "/chat/subscribe", streamMode: "subscription" }],
+    ["chat.stream", { method: "chat.stream", http: "POST", path: "/chat/stream", streamMode: "subscription" }],
   ]);
 
   let serverSock!: MockNoiseServerSocket;
@@ -185,7 +186,7 @@ test("MuseGateway completes Noise handshake, unary JSON call (with multi-chunk r
     hatchToken: "tok-1",
     routes,
     webSocketFactory: () => {
-      serverSock = new MockNoiseServerSocket((streamId, verb, reqPath) => {
+      serverSock = new MockNoiseServerSocket((streamId, verb, reqPath, body) => {
         if (reqPath.startsWith("/api/session/list")) {
           assert.equal(verb, "GET");
           const respFrame = encodeServiceFrame({
@@ -220,6 +221,54 @@ test("MuseGateway completes Noise handshake, unary JSON call (with multi-chunk r
           });
           serverSock.sendServerEncrypted(r1);
           serverSock.sendServerEncrypted(r2);
+        } else if (reqPath === "/chat/stream") {
+          const parsed = JSON.parse(body.toString("utf8")) as { items?: Array<{ text?: string }> };
+          if (parsed.items?.[0]?.text === "conflict") {
+            serverSock.sendServerEncrypted(
+              encodeServiceResponse({
+                payload: encodeServiceFrame({
+                  streamId,
+                  kind: "response",
+                  response: { status: 409, headers: [], body: Buffer.from('{"error":"busy"}'), endBody: true },
+                }),
+              }),
+            );
+            return;
+          }
+          serverSock.sendServerEncrypted(
+            encodeServiceResponse({
+              payload: encodeServiceFrame({
+                streamId,
+                kind: "response",
+                response: { status: 200, headers: [], body: Buffer.alloc(0), endBody: false },
+              }),
+            }),
+          );
+          serverSock.sendServerEncrypted(
+            encodeServiceResponse({
+              payload: encodeServiceFrame({
+                streamId,
+                kind: "body_chunk",
+                bodyChunk: { data: Buffer.from('{"channel":"main","message_id":"m1"}\n'), endBody: false },
+              }),
+            }),
+          );
+        } else if (reqPath === "/media/raw/workspace/img.png") {
+          assert.equal(verb, "GET");
+          serverSock.sendServerEncrypted(
+            encodeServiceResponse({
+              payload: encodeServiceFrame({
+                streamId,
+                kind: "response",
+                response: {
+                  status: 200,
+                  headers: [{ key: "content-type", value: "image/png" }],
+                  body: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+                  endBody: true,
+                },
+              }),
+            }),
+          );
         }
       });
       return serverSock;
@@ -240,6 +289,22 @@ test("MuseGateway completes Noise handshake, unary JSON call (with multi-chunk r
       sub.map((x) => x.seq),
       [1, 2],
     );
+
+    const ack = await gw.openStreamAndAck("chat.stream", {
+      body: { items: [{ type: "text", text: "ok" }] },
+    });
+    assert.equal(ack.status, 200);
+    assert.match(ack.firstRecord?.toString("utf8") ?? "", /"message_id":"m1"/);
+
+    await assert.rejects(
+      () => gw.openStreamAndAck("chat.stream", { body: { items: [{ type: "text", text: "conflict" }] } }),
+      /status=409/,
+    );
+
+    const mediaRes = await gw.requestPath("GET", "/media/raw/workspace/img.png");
+    assert.equal(mediaRes.status, 200);
+    assert.equal(mediaRes.headers[0]?.value, "image/png");
+    assert.deepEqual(mediaRes.body, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   } finally {
     await gw.close();
   }

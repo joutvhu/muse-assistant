@@ -114,6 +114,7 @@ export interface MuseAskResponse {
   reply?: MuseChatEventRow;
   media?: DownloadedMediaItem[];
   mediaUrls?: string[];
+  mediaErrors?: Array<{ url: string; error: string }>;
   note?: string;
 }
 
@@ -414,6 +415,16 @@ export class MuseAssistantClient {
     }));
   }
 
+  private resolveOptionalSessionId(session?: string): string | undefined {
+    if (!session) return undefined;
+    const trimmed = session.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.toLowerCase() === "main" && !this.localSessions.get(trimmed)) {
+      return undefined;
+    }
+    return this.localSessions.resolveSessionId(trimmed);
+  }
+
   async getHistory(options: {
     session?: string;
     limit?: number;
@@ -423,9 +434,7 @@ export class MuseAssistantClient {
     alias?: string;
     events: MuseChatEventRow[];
   }> {
-    const resolvedId = options.session
-      ? this.localSessions.resolveSessionId(options.session)
-      : undefined;
+    const resolvedId = this.resolveOptionalSessionId(options.session);
     const local = resolvedId ? this.localSessions.get(resolvedId) : undefined;
     const events = await this.withGateway((gw) =>
       getGatewayHistory(gw, {
@@ -459,9 +468,7 @@ export class MuseAssistantClient {
     }
 
     const dev = this.deviceConfig.load();
-    let targetSessionId = options.session
-      ? this.localSessions.resolveSessionId(options.session)
-      : undefined;
+    let targetSessionId = this.resolveOptionalSessionId(options.session);
     let isNewSession = false;
 
     emit("auth", "Authenticating with Muse...");
@@ -504,7 +511,16 @@ export class MuseAssistantClient {
           capabilities: {},
           ...(targetSessionId ? { session_id: targetSessionId } : {}),
         };
-        const streamId = await gw.open("chat.stream", { body: sendBody });
+        const streamId =
+          typeof gw.openStreamAndAck === "function"
+            ? (
+                await gw.openStreamAndAck("chat.stream", {
+                  body: sendBody,
+                  timeoutMs: 15_000,
+                  ackTimeoutMs: 3_000,
+                })
+              ).streamId
+            : await gw.open("chat.stream", { body: sendBody });
 
         if (targetSessionId) {
           await this.localSessions.recordInteraction({
@@ -535,6 +551,7 @@ export class MuseAssistantClient {
         emit("polling", "Waiting for Muse assistant reply...");
         const deadline = Date.now() + timeoutMs;
         let replyEvent: Record<string, unknown> | null = null;
+        let turnEvents: Record<string, unknown>[] = [];
 
         while (Date.now() < deadline) {
           if (options.signal?.aborted) {
@@ -543,7 +560,7 @@ export class MuseAssistantClient {
           try {
             const hist = await gw.callJson<Record<string, unknown>>(
               "chat.history",
-              { body: { limit: 10, ...scope } },
+              { body: { limit: 15, ...scope } },
             );
             const events = Array.isArray(hist.chat_events)
               ? hist.chat_events
@@ -562,7 +579,18 @@ export class MuseAssistantClient {
                 break;
               }
             }
-            if (replyEvent) break;
+            if (replyEvent) {
+              turnEvents = sorted.filter((ev) => {
+                if (ev === replyEvent) return true;
+                const seq = typeof ev.seq === "number" ? ev.seq : 0;
+                return (
+                  seq > baselineSeq &&
+                  ev.event_name === "delta.presentation" &&
+                  !ev.reply_to_message_id
+                );
+              });
+              break;
+            }
           } catch (err) {
             if (
               err instanceof GatewayError &&
@@ -594,33 +622,49 @@ export class MuseAssistantClient {
 
         const reply = mapChatEvent(replyEvent, false);
         if (targetSessionId) {
+          if (isNewSession && options.title) {
+            await mutateGatewaySession(
+              gw,
+              "rename",
+              targetSessionId,
+              options.title,
+            ).catch(() => {});
+          }
           await this.localSessions.recordInteraction({
             sessionId: targetSessionId,
             alias: options.alias,
+            title: options.title,
             lastSeq: reply.seq,
           });
         }
 
         const mediaUrls = extractMediaUrlsFromTextAndPayload(
           reply.text,
-          replyEvent,
+          turnEvents.length > 0 ? turnEvents : replyEvent,
+          gw.vmId,
         );
         let downloaded: DownloadedMediaItem[] | undefined;
+        let mediaErrors: Array<{ url: string; error: string }> | undefined;
         if (options.saveMedia !== false && mediaUrls.length > 0) {
           emit(
             "downloading",
             `Downloading ${mediaUrls.length} media attachment(s)...`,
           );
           downloaded = [];
+          mediaErrors = [];
           for (const u of mediaUrls) {
             try {
               downloaded.push(
                 await downloadMuseMediaUrl(this.http, u, {
                   outputDir: options.outputDir,
+                  gateway: gw,
                 }),
               );
-            } catch {
-              // ignore unfetchable external URLs
+            } catch (err) {
+              mediaErrors.push({
+                url: u,
+                error: err instanceof Error ? err.message : String(err),
+              });
             }
           }
         }
@@ -636,6 +680,7 @@ export class MuseAssistantClient {
           reply,
           ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
           ...(downloaded && downloaded.length > 0 ? { media: downloaded } : {}),
+          ...(mediaErrors && mediaErrors.length > 0 ? { mediaErrors } : {}),
         };
       },
       { idempotent: false },
@@ -750,9 +795,7 @@ export class MuseAssistantClient {
   }
 
   async executeIdeaCard(ideaCardId: string, session?: string): Promise<unknown> {
-    const resolved = session
-      ? this.localSessions.resolveSessionId(session)
-      : undefined;
+    const resolved = this.resolveOptionalSessionId(session);
     return this.withGateway(
       (gw) =>
         gw

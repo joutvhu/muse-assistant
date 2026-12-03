@@ -6,11 +6,13 @@ import path from "node:path";
 import test from "node:test";
 import {
   createMuseMcpServer,
+  extractMediaUrlsFromTextAndPayload,
   formatMcpAskResponse,
   formatMcpStatus,
   getPackageVersion,
   MuseAssistantClient,
   MuseGateway,
+  resolveGatewayMediaPath,
 } from "../dist/index.js";
 
 test("Single entrypoint CLI --version and --help work cleanly", () => {
@@ -40,10 +42,12 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
 
   try {
     let historyCalls = 0;
+    let ackCalls = 0;
+    const historyBodies: Array<Record<string, unknown>> = [];
     const sessionListQueries: Array<unknown> = [];
     const fakeGateway = {
       vmId: "vm-test",
-      async callJson(method: string, opts?: { query?: Record<string, unknown> }) {
+      async callJson(method: string, opts?: { query?: Record<string, unknown>; body?: Record<string, unknown> }) {
         if (method === "sessions.list") {
           sessionListQueries.push(opts?.query ?? null);
           if (opts?.query?.view === "archived") {
@@ -81,7 +85,11 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
         }
         if (method === "chat.history") {
           historyCalls += 1;
-          if (historyCalls === 1) return { chat_events: [{ seq: 1 }] };
+          historyBodies.push(opts?.body ?? {});
+          if (opts?.body?.limit === 2) {
+            return { chat_events: [{ seq: 1, event_name: "message.assistant", payload: { display_text: "main" } }] };
+          }
+          if (historyCalls % 2 === 1) return { chat_events: [{ seq: 1 }] };
           return {
             chat_events: [
               {
@@ -95,16 +103,43 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
                 event_name: "message.assistant",
                 payload: { display_text: "real answer", message_id: "m3" },
               },
+              {
+                seq: 4,
+                event_name: "delta.presentation",
+                payload: {
+                  data: {
+                    images: [
+                      {
+                        variants: {
+                          original: "https://vm-test.metaaivm.com/media/raw/workspace/tour/goals.png",
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
             ],
           };
         }
         return {};
+      },
+      async openStreamAndAck() {
+        ackCalls += 1;
+        return { streamId: 11, status: 200 };
       },
       async open() {
         return 11;
       },
       async request() {
         return Buffer.from('{"access_token":"secret","title":"ok"}', "utf8");
+      },
+      async requestPath(_verb: string, reqPath: string) {
+        assert.equal(reqPath, "/media/raw/workspace/tour/goals.png");
+        return {
+          status: 200,
+          headers: [{ key: "content-type", value: "image/png" }],
+          body: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        };
       },
       async close() {},
     } as unknown as MuseGateway;
@@ -154,19 +189,44 @@ test("MuseAssistantClient ask, threads, status, and rawCall gating work with moc
       prompt: "Hello Muse",
       session: "s1",
       alias: "side1",
-      saveMedia: false,
+      saveMedia: true,
+      outputDir: dir,
       timeoutMs: 2000,
     });
     assert.equal(askRes.ok, true);
     assert.equal(askRes.reply?.text, "real answer");
     assert.equal(client.localSessions.resolveSessionId("side1"), "s1");
+    assert.deepEqual(askRes.mediaUrls, [
+      "https://vm-test.metaaivm.com/media/raw/workspace/tour/goals.png",
+    ]);
+    assert.equal(askRes.media?.length, 1);
+    assert.equal(askRes.media?.[0]?.bytes, 4);
+    assert.ok(fs.existsSync(askRes.media![0].filePath));
 
+    const mainHist = await client.getHistory({ session: "main", limit: 2 });
+    assert.equal(mainHist.sessionId, undefined);
+    assert.equal(historyBodies.at(-1)?.session_id, undefined);
+
+    assert.equal(
+      resolveGatewayMediaPath("https://vm-test.metaaivm.com/media/raw/workspace/a.png?v=1"),
+      "/media/raw/workspace/a.png?v=1",
+    );
+    assert.equal(resolveGatewayMediaPath("https://example.com/a.png"), null);
+    assert.deepEqual(
+      extractMediaUrlsFromTextAndPayload("", {
+        payload: { image_path: "workspace/tour/p.png" },
+      }, "vm-test"),
+      ["https://vm-test.metaaivm.com/media/raw/workspace/tour/p.png"],
+    );
+
+    const ackCountBefore = ackCalls;
     const ffRes = await client.ask({
       prompt: "Long job",
       fireAndForget: true,
     });
     assert.equal(ffRes.ok, true);
     assert.equal(ffRes.waiting, false);
+    assert.equal(ackCalls, ackCountBefore + 1);
 
     delete process.env.MUSE_ENABLE_RAW;
     await assert.rejects(

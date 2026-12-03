@@ -55,13 +55,16 @@ test("SchemaRegistry and bundle extractors parse dpl ID, chunk URLs, routes, and
   const bundleJs = `
     const routes = [
       {method:"chat.stream",http:"POST",path:"/chat/stream",noiseOnly:!0,streamMode:"subscription"},
-      {method:"egress.approvals",http:"GET",path:"/approvals",service:"sentinel"}
+      {method:"egress.approvals",http:"GET",path:"/approvals",service:"sentinel"},
+      {method:"sessions.list",httpMethod:"GET",path:"/api/session/list"}
     ];
   `;
   const extracted = extractRoutesFromBundleText(bundleJs);
-  assert.equal(extracted.length, 2);
+  assert.equal(extracted.length, 3);
   assert.equal(extracted[0].noiseOnly, true);
   assert.equal(extracted[1].service, "sentinel");
+  assert.equal(extracted[2].http, "GET");
+  assert.equal(extracted[2].path, "/api/session/list");
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-schema-test-"));
   try {
